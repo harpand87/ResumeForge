@@ -1,0 +1,23 @@
+name: Bug report
+description: Report a problem with ResumeForge
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Do not include personal CV information or an unredacted CV file.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Operating system and app version
+    validations:
+      required: true

@@ -1,0 +1,17 @@
+name: Feature request
+description: Suggest an improvement to ResumeForge
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What would you like to do?
+      description: Describe the problem this feature would solve.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would a good solution look like?
+    validations:
+      required: true

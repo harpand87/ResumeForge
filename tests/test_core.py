@@ -49,6 +49,15 @@ class ResumeForgeCoreTests(unittest.TestCase):
         self.assertIn("Engineer — 2024", text)
         self.assertIn("Improved reliability", text)
 
+    def test_latex_font_commands_do_not_consume_adjacent_name_text(self) -> None:
+        text = tex_to_text(
+            r"\begin{document}{\Large\textbf{Alex Morgan}}\\"
+            r"\section{Summary}Builds reliable software.\end{document}"
+        )
+        self.assertIn("Alex Morgan", text)
+        document = parse_imported_text(text)
+        self.assertEqual(document["name"], "Alex Morgan")
+
     def test_tex_export_escapes_special_characters_and_keeps_editable_content(self) -> None:
         document = empty_document()
         document.update(

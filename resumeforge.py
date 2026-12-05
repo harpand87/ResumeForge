@@ -66,12 +66,13 @@ def tex_to_text(source: str) -> str:
         r"\n\1 — \2\n",
         source,
     )
-    source = re.sub(r"\\href\{[^{}]*\}\{([^{}]*)\}", r"\1", source)
-    source = re.sub(r"\\url\{([^{}]*)\}", r"\1", source)
+    source = re.sub(r"\\href\{[^{}]*\}\{([^{}]*)\}", r" \1 ", source)
+    source = re.sub(r"\\url\{([^{}]*)\}", r" \1 ", source)
     source = re.sub(r"\\item\b", "- ", source)
     source = re.sub(r"\\(?:begin|end)\{[^{}]*\}", "\n", source)
-    source = re.sub(r"\\(?:textbf|textit|emph|underline)\{([^{}]*)\}", r"\1", source)
-    source = re.sub(r"\\[a-zA-Z@]+(?:\[[^\]]*\])?", "", source)
+    source = re.sub(r"\\\\(?:\[[^\]]*\])?", "\n", source)
+    source = re.sub(r"\\(?:textbf|textit|emph|underline)\{([^{}]*)\}", r" \1 ", source)
+    source = re.sub(r"\\[a-zA-Z@]+(?:\[[^\]]*\])?", " ", source)
     source = re.sub(r"\\([%&_#$])", r"\1", source)
     source = source.replace("~", " ")
     source = source.replace("{", "").replace("}", "").replace("$", "")

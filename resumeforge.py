@@ -10,9 +10,11 @@ import sys
 import tempfile
 import tkinter as tk
 import zipfile
+from datetime import date
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from tkinter import font as tkfont
+from typing import Literal
 from xml.etree import ElementTree
 
 
@@ -54,30 +56,101 @@ def empty_document() -> dict[str, str]:
     return {field: "" for field in FIELDS}
 
 
+def _read_tex_group(source: str, position: int) -> tuple[str, int] | None:
+    while position < len(source) and source[position].isspace():
+        position += 1
+    if position >= len(source) or source[position] != "{":
+        return None
+
+    start = position + 1
+    depth = 1
+    position = start
+    while position < len(source):
+        character = source[position]
+        if character == "\\" and position + 1 < len(source) and source[position + 1] in "{}":
+            position += 2
+            continue
+        if character == "{":
+            depth += 1
+        elif character == "}":
+            depth -= 1
+            if depth == 0:
+                return source[start:position], position + 1
+        position += 1
+    return None
+
+
+def _replace_tex_hrefs(source: str) -> str:
+    command = re.compile(r"\\href\b")
+    output: list[str] = []
+    cursor = 0
+    for match in command.finditer(source):
+        if match.start() < cursor:
+            continue
+        target = _read_tex_group(source, match.end())
+        if target is None:
+            continue
+        display = _read_tex_group(source, target[1])
+        if display is None:
+            continue
+        output.extend((source[cursor : match.start()], " ", display[0], " "))
+        cursor = display[1]
+    output.append(source[cursor:])
+    return "".join(output)
+
+
+def _remove_tabularx_headers(source: str) -> str:
+    command = re.compile(r"\\begin\s*\{tabularx\}")
+    output: list[str] = []
+    cursor = 0
+    for match in command.finditer(source):
+        if match.start() < cursor:
+            continue
+        width = _read_tex_group(source, match.end())
+        if width is None:
+            continue
+        columns = _read_tex_group(source, width[1])
+        if columns is None:
+            continue
+        output.extend((source[cursor : match.start()], "\n"))
+        cursor = columns[1]
+    output.append(source[cursor:])
+    return "".join(output)
+
+
 def tex_to_text(source: str) -> str:
     """Extract readable text from common LaTeX CV templates."""
     document_start = source.find(r"\begin{document}")
     if document_start >= 0:
         source = source[document_start + len(r"\begin{document}") :]
     source = re.sub(r"(?m)^\s*%.*$", "", source)
+    source = re.sub(r"\\pagestyle\{[^{}]*\}", "", source)
+    source = _remove_tabularx_headers(source)
     source = re.sub(r"\\section\*?\{([^{}]*)\}", r"\n\1\n", source)
     source = re.sub(
         r"\\begin\{job(?:short|long)\}\{([^{}]*)\}\{([^{}]*)\}",
         r"\n\1 — \2\n",
         source,
     )
-    source = re.sub(r"\\href\{[^{}]*\}\{([^{}]*)\}", r" \1 ", source)
+    source = _replace_tex_hrefs(source)
     source = re.sub(r"\\url\{([^{}]*)\}", r" \1 ", source)
+    source = re.sub(r"\\raisebox\{[^{}]*\}", "", source)
     source = re.sub(r"\\item\b", "- ", source)
     source = re.sub(r"\\(?:begin|end)\{[^{}]*\}", "\n", source)
     source = re.sub(r"\\\\(?:\[[^\]]*\])?", "\n", source)
     source = re.sub(r"\\(?:textbf|textit|emph|underline)\{([^{}]*)\}", r" \1 ", source)
     source = re.sub(r"\\[a-zA-Z@]+(?:\[[^\]]*\])?", " ", source)
+    source = re.sub(r"(?<!\\)\s*&\s*", " | ", source)
     source = re.sub(r"\\([%&_#$])", r"\1", source)
     source = source.replace("~", " ")
     source = source.replace("{", "").replace("}", "").replace("$", "")
     lines = [re.sub(r"[ \t]+", " ", line).strip() for line in source.splitlines()]
-    return "\n".join(line for line in lines if line)
+    lines = [
+        line
+        for line in lines
+        if line and not line.lower().startswith("last updated:")
+    ]
+    return "\n".join(lines)
 
 
 def extract_odt(path: Path) -> str:
@@ -149,7 +222,8 @@ def parse_imported_text(text: str) -> dict[str, str]:
     if before_sections:
         result["name"] = before_sections[0]
         if found_section:
-            result["contact"] = " | ".join(before_sections[1:])
+            contact = " | ".join(before_sections[1:])
+            result["contact"] = re.sub(r"(?:\s*\|\s*){2,}", " | ", contact).strip(" |")
         else:
             result["contact"] = before_sections[1] if len(before_sections) > 1 else ""
         if not found_section and len(before_sections) > 2:
@@ -177,20 +251,158 @@ def _latex_escape(text: str) -> str:
     return "".join(replacements.get(character, character) for character in text)
 
 
+def _experience_items(content: str) -> list[tuple[str, str, str]]:
+    items = []
+    for raw_line in content.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("- "):
+            items.append(("bullet", line[2:].strip(), ""))
+        elif line.endswith(":"):
+            items.append(("group", line[:-1].strip(), ""))
+        elif " — " in line:
+            title, date = line.rsplit(" — ", 1)
+            items.append(("job", title.strip(), date.strip()))
+        else:
+            items.append(("text", line, ""))
+    return items
+
+
+def _split_labeled_line(line: str) -> tuple[str, str]:
+    if " | " in line:
+        label, value = line.split(" | ", 1)
+        return label.strip().rstrip(":"), value.strip()
+    if ":" in line:
+        label, value = line.split(":", 1)
+        if len(label.strip()) <= 40:
+            return label.strip(), value.strip()
+    return "", line.removeprefix("- ").strip()
+
+
+def _skill_row(line: str) -> tuple[str, str, bool]:
+    line = line.strip()
+    label, value = _split_labeled_line(line)
+    is_bullet = line.startswith("- ") or not label
+    return label, value, is_bullet
+
+
+def _education_row(line: str) -> tuple[str, str, str]:
+    parts = [part.strip() for part in line.split("|")]
+    if len(parts) >= 2:
+        year, qualification = parts[:2]
+        result = parts[2] if len(parts) > 2 else ""
+        if re.fullmatch(r"\d{4}", year):
+            return year, qualification, result
+    year_match = re.match(r"^(\d{4})\s+[—-]\s+(.+)$", line)
+    if year_match:
+        return year_match.group(1), year_match.group(2).strip(), ""
+    return "", line.removeprefix("- ").strip(), ""
+
+
+def _experience_tex(content: str) -> list[str]:
+    output: list[str] = []
+    bullets_open = False
+    for kind, first, second in _experience_items(content):
+        if kind != "bullet" and bullets_open:
+            output.append(r"\end{itemize}")
+            bullets_open = False
+        if kind == "group":
+            output.append(r"\textbf{" + _latex_escape(first) + r":}\par")
+        elif kind == "job":
+            output.extend(
+                [
+                    r"\begin{tabularx}{\linewidth}{@{}X r@{}}",
+                    r"\textbf{" + _latex_escape(first) + "} & " + _latex_escape(second) + r" \\[3pt]",
+                    r"\end{tabularx}",
+                ]
+            )
+        elif kind == "bullet":
+            if not bullets_open:
+                output.append(
+                    r"\begin{itemize}[nosep,after=\strut,leftmargin=1em,itemsep=3pt,label=--]"
+                )
+                bullets_open = True
+            output.append(r"\item " + _latex_escape(first))
+        else:
+            output.append(_latex_escape(first) + r"\par")
+    if bullets_open:
+        output.append(r"\end{itemize}")
+    return output
+
+
+def _skills_tex(content: str) -> list[str]:
+    rows = []
+    for line in content.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        label, value, is_bullet = _skill_row(line)
+        prefix = "-- " if is_bullet else ""
+        rows.append(
+            _latex_escape(label)
+            + " & "
+            + prefix
+            + _latex_escape(value)
+            + r" \\"
+        )
+    if not rows:
+        return []
+    return [
+        r"\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash\bfseries}p{0.22\textwidth} X@{}}",
+        *rows,
+        r"\end{tabularx}",
+    ]
+
+
+def _education_tex(content: str) -> list[str]:
+    rows = []
+    for line in content.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        year, qualification, result = _education_row(line)
+        rows.append(
+            r"\textbf{" + _latex_escape(year) + "} & "
+            + _latex_escape(qualification)
+            + " & "
+            + _latex_escape(result)
+            + r" \\"
+        )
+    if not rows:
+        return []
+    return [
+        r"\begin{tabularx}{\linewidth}{@{}>{\bfseries}p{0.08\textwidth} X r@{}}",
+        *rows,
+        r"\end{tabularx}",
+    ]
+
+
 def generate_tex(document: dict[str, str]) -> str:
     lines = [
-        r"\documentclass[11pt,a4paper]{article}",
-        r"\usepackage[margin=0.7in]{geometry}",
+        r"\documentclass[a4paper,12pt]{article}",
+        r"\usepackage{url}",
         r"\usepackage[T1]{fontenc}",
         r"\usepackage{lmodern}",
+        r"\usepackage[dvipsnames]{xcolor}",
+        r"\usepackage[margin=0.7in]{geometry}",
+        r"\usepackage{array}",
+        r"\usepackage{tabularx}",
         r"\usepackage{enumitem}",
-        r"\usepackage{hyperref}",
+        r"\usepackage{titlesec}",
+        r"\usepackage[unicode,draft=false]{hyperref}",
+        r"\definecolor{linkcolour}{rgb}{0,0.2,0.6}",
+        r"\hypersetup{colorlinks,breaklinks,urlcolor=linkcolour,linkcolor=linkcolour}",
+        r"\titleformat{\section}{\Large\bfseries\raggedright}{}{0em}{}[\titlerule]",
+        r"\titlespacing{\section}{0pt}{8pt}{6pt}",
+        r"\setlength{\parindent}{0pt}",
+        r"\setlength{\parskip}{3pt}",
         r"\setlist[itemize]{leftmargin=1.2em,itemsep=2pt,topsep=2pt}",
         r"\pagestyle{empty}",
         r"\begin{document}",
         r"\begin{center}",
-        r"{\LARGE\bfseries " + _latex_escape(document.get("name", "").strip()) + r"}\\[4pt]",
-        _latex_escape(document.get("contact", "").strip()),
+        r"{\Huge\bfseries " + _latex_escape(document.get("name", "").strip()) + r"}\\[4pt]",
+        r"\small " + _latex_escape(document.get("contact", "").strip()),
         r"\end{center}",
         "",
     ]
@@ -199,17 +411,20 @@ def generate_tex(document: dict[str, str]) -> str:
         if not content:
             continue
         lines.extend([rf"\section*{{{title}}}"])
-        items = [line.strip() for line in content.splitlines() if line.strip()]
-        if field in ("experience", "education", "skills") and items:
-            lines.append(r"\begin{itemize}")
-            lines.extend(
-                r"\item " + _latex_escape(item.removeprefix("- ").strip())
-                for item in items
-            )
-            lines.append(r"\end{itemize}")
+        if field == "experience":
+            lines.extend(_experience_tex(content))
+        elif field == "skills":
+            lines.extend(_skills_tex(content))
+        elif field == "education":
+            lines.extend(_education_tex(content))
         else:
-            lines.extend(_latex_escape(item) + r"\par" for item in items)
+            lines.extend(
+                _latex_escape(item.strip()) + r"\par"
+                for item in content.splitlines()
+                if item.strip()
+            )
         lines.append("")
+    lines.extend([r"\vfill", r"\centering{\footnotesize Last updated: \today}"])
     lines.append(r"\end{document}")
     return "\n".join(lines) + "\n"
 
@@ -217,76 +432,185 @@ def generate_tex(document: dict[str, str]) -> str:
 def export_pdf(document: dict[str, str], destination: Path) -> None:
     """Render a portable PDF without requiring an installed TeX distribution."""
     from reportlab.lib import colors
-    from reportlab.lib.enums import TA_CENTER
+    from reportlab.lib.enums import TA_CENTER, TA_RIGHT
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
     from reportlab.lib.units import inch
-    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
+    from reportlab.platypus import Flowable, HRFlowable, Paragraph, SimpleDocTemplate, Table, TableStyle
     from xml.sax.saxutils import escape
 
     styles = getSampleStyleSheet()
     title_style = ParagraphStyle(
         "ResumeTitle",
         parent=styles["Title"],
-        fontName="Helvetica-Bold",
-        fontSize=20,
-        leading=24,
-        textColor=colors.HexColor("#183153"),
+        fontName="Times-Bold",
+        fontSize=24,
+        leading=27,
+        textColor=colors.black,
         alignment=TA_CENTER,
-        spaceAfter=6,
+        spaceAfter=3,
     )
     contact_style = ParagraphStyle(
         "ResumeContact",
         parent=styles["Normal"],
         alignment=TA_CENTER,
-        fontSize=9,
-        leading=12,
-        spaceAfter=16,
+        fontSize=8.5,
+        leading=11,
+        spaceAfter=10,
     )
     section_style = ParagraphStyle(
         "ResumeSection",
         parent=styles["Heading2"],
-        fontName="Helvetica-Bold",
-        fontSize=12,
+        fontName="Times-Bold",
+        fontSize=13,
         leading=15,
-        textColor=colors.HexColor("#183153"),
-        spaceBefore=10,
-        spaceAfter=5,
+        textColor=colors.black,
+        spaceBefore=7,
+        spaceAfter=3,
     )
     body_style = ParagraphStyle(
         "ResumeBody",
         parent=styles["BodyText"],
-        fontSize=9.5,
-        leading=13,
-        spaceAfter=4,
+        fontSize=9,
+        leading=11.5,
+        spaceAfter=2,
     )
-    story = [
+    group_style = ParagraphStyle(
+        "ResumeExperienceGroup",
+        parent=body_style,
+        fontName="Times-Bold",
+        spaceBefore=3,
+        spaceAfter=2,
+    )
+    date_style = ParagraphStyle(
+        "ResumeDate",
+        parent=body_style,
+        fontName="Times-Roman",
+        alignment=TA_RIGHT,
+    )
+    story: list[Flowable] = [
         Paragraph(escape(document.get("name", "").strip()) or "Your Name", title_style),
-        Paragraph(escape(document.get("contact", "").strip()).replace("\n", " | "), contact_style),
+        Paragraph(
+            escape(document.get("contact", "").strip()).replace("\n", " | "),
+            contact_style,
+        ),
     ]
     for field, title in FIELD_LABELS.items():
         content = document.get(field, "").strip()
         if not content:
             continue
         story.append(Paragraph(escape(title), section_style))
-        for line in content.splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            is_bullet = line.startswith("- ")
-            paragraph = Paragraph(
-                escape(line.removeprefix("- ").strip()).replace("\n", "<br/>"),
-                body_style,
-                bulletText="•" if is_bullet else None,
-            )
-            story.append(paragraph)
+        story.append(HRFlowable(width="100%", thickness=0.6, color=colors.black, spaceAfter=5))
+        if field == "experience":
+            for kind, first, second in _experience_items(content):
+                if kind == "group":
+                    story.append(Paragraph(escape(first) + ":", group_style))
+                elif kind == "job":
+                    story.append(
+                        Table(
+                            [[
+                                Paragraph("<b>" + escape(first) + "</b>", body_style),
+                                Paragraph(escape(second), date_style),
+                            ]],
+                            colWidths=[5.7 * inch, 1.1 * inch],
+                            style=TableStyle(
+                                [
+                                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                                    ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                                    ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                                    ("TOPPADDING", (0, 0), (-1, -1), 1),
+                                    ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
+                                ]
+                            ),
+                        )
+                    )
+                else:
+                    story.append(
+                        Paragraph(
+                            escape(first),
+                            body_style,
+                            bulletText="--" if kind == "bullet" else None,
+                        )
+                    )
+        elif field == "skills":
+            rows = []
+            for line in content.splitlines():
+                if line.strip():
+                    label, value, is_bullet = _skill_row(line)
+                    rows.append(
+                        [
+                            Paragraph("<b>" + escape(label) + "</b>", body_style),
+                            Paragraph(
+                                escape(value),
+                                body_style,
+                                bulletText="--" if is_bullet else None,
+                            ),
+                        ]
+                    )
+            if rows:
+                story.append(
+                    Table(
+                        rows,
+                        colWidths=[1.55 * inch, 5.25 * inch],
+                        style=TableStyle(
+                            [
+                                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                                ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                                ("RIGHTPADDING", (0, 0), (-1, -1), 3),
+                                ("TOPPADDING", (0, 0), (-1, -1), 1),
+                                ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+                            ]
+                        ),
+                    )
+                )
+        elif field == "education":
+            rows = []
+            for line in content.splitlines():
+                if line.strip():
+                    year, qualification, result = _education_row(line.strip())
+                    rows.append(
+                        [
+                            Paragraph("<b>" + escape(year) + "</b>", body_style),
+                            Paragraph(escape(qualification), body_style),
+                            Paragraph(escape(result), date_style),
+                        ]
+                    )
+            if rows:
+                story.append(
+                    Table(
+                        rows,
+                        colWidths=[0.6 * inch, 5.15 * inch, 1.05 * inch],
+                        style=TableStyle(
+                            [
+                                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                                ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                                ("RIGHTPADDING", (0, 0), (-1, -1), 3),
+                                ("TOPPADDING", (0, 0), (-1, -1), 2),
+                                ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+                            ]
+                        ),
+                    )
+                )
+        else:
+            for line in content.splitlines():
+                if line.strip():
+                    story.append(Paragraph(escape(line.strip()), body_style))
+    story.extend(
+        [
+            HRFlowable(width="100%", thickness=0.3, color=colors.HexColor("#94a3b8"), spaceBefore=8),
+            Paragraph(
+                f"<font size='8'>Last updated: {date.today().strftime('%B')} {date.today().day}, {date.today().year}</font>",
+                ParagraphStyle("ResumeFooter", parent=body_style, alignment=TA_CENTER),
+            ),
+        ]
+    )
     SimpleDocTemplate(
         str(destination),
         pagesize=A4,
-        rightMargin=0.72 * inch,
-        leftMargin=0.72 * inch,
-        topMargin=0.62 * inch,
-        bottomMargin=0.62 * inch,
+        rightMargin=0.7 * inch,
+        leftMargin=0.7 * inch,
+        topMargin=0.55 * inch,
+        bottomMargin=0.55 * inch,
         title=document.get("name", "ResumeForge CV"),
         author="ResumeForge",
     ).build(story)
@@ -331,42 +655,133 @@ def export_docx(document: dict[str, str], destination: Path) -> None:
     from docx import Document
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.shared import Inches, Pt, RGBColor
+    from docx.table import Table as DocxTable
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
 
     output = Document()
     section = output.sections[0]
-    section.top_margin = Inches(0.65)
-    section.bottom_margin = Inches(0.65)
-    section.left_margin = Inches(0.75)
-    section.right_margin = Inches(0.75)
+    section.top_margin = Inches(0.55)
+    section.bottom_margin = Inches(0.55)
+    section.left_margin = Inches(0.7)
+    section.right_margin = Inches(0.7)
     normal = output.styles["Normal"]
-    normal.font.name = "Aptos"
+    normal.font.name = "Times New Roman"
     normal.font.size = Pt(10)
 
     name = output.add_paragraph()
     name.alignment = WD_ALIGN_PARAGRAPH.CENTER
     run = name.add_run(document.get("name", "").strip() or "Your Name")
     run.bold = True
-    run.font.size = Pt(20)
-    run.font.color.rgb = RGBColor(24, 49, 83)
+    run.font.size = Pt(24)
+    run.font.name = "Times New Roman"
     if document.get("contact", "").strip():
         contact = output.add_paragraph(document["contact"].strip())
         contact.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        for run in contact.runs:
+            run.font.size = Pt(9)
+
+    def remove_table_borders(table: DocxTable) -> None:
+        borders = OxmlElement("w:tblBorders")
+        for edge in ("top", "left", "bottom", "right", "insideH", "insideV"):
+            border = OxmlElement(f"w:{edge}")
+            border.set(qn("w:val"), "nil")
+            borders.append(border)
+        table._tbl.tblPr.append(borders)
+
+    def add_section(title: str) -> None:
+        heading = output.add_paragraph()
+        heading.paragraph_format.space_before = Pt(7)
+        heading.paragraph_format.space_after = Pt(2)
+        run = heading.add_run(title)
+        run.bold = True
+        run.font.size = Pt(14)
+        run.font.name = "Times New Roman"
+        paragraph_borders = OxmlElement("w:pBdr")
+        bottom = OxmlElement("w:bottom")
+        bottom.set(qn("w:val"), "single")
+        bottom.set(qn("w:sz"), "6")
+        bottom.set(qn("w:space"), "3")
+        bottom.set(qn("w:color"), "000000")
+        paragraph_borders.append(bottom)
+        heading._p.get_or_add_pPr().append(paragraph_borders)
 
     for field, title in FIELD_LABELS.items():
         content = document.get(field, "").strip()
         if not content:
             continue
-        heading = output.add_heading(title, level=2)
-        for run in heading.runs:
-            run.font.color.rgb = RGBColor(24, 49, 83)
-        for line in content.splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            if line.startswith("- "):
-                output.add_paragraph(line[2:].strip(), style="List Bullet")
-            else:
-                output.add_paragraph(line)
+        add_section(title)
+        if field == "experience":
+            for kind, first, second in _experience_items(content):
+                if kind == "group":
+                    group = output.add_paragraph()
+                    group.paragraph_format.space_before = Pt(3)
+                    run = group.add_run(first + ":")
+                    run.bold = True
+                elif kind == "job":
+                    table = output.add_table(rows=1, cols=2)
+                    table.autofit = False
+                    table.columns[0].width = Inches(5.5)
+                    table.columns[1].width = Inches(1.3)
+                    title_cell, date_cell = table.rows[0].cells
+                    title_cell.width = Inches(5.5)
+                    date_cell.width = Inches(1.3)
+                    title_cell.paragraphs[0].add_run(first).bold = True
+                    date_paragraph = date_cell.paragraphs[0]
+                    date_paragraph.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+                    date_paragraph.add_run(second)
+                    remove_table_borders(table)
+                elif kind == "bullet":
+                    output.add_paragraph(first, style="List Bullet")
+                else:
+                    output.add_paragraph(first)
+        elif field == "skills":
+            rows = [
+                _skill_row(line)
+                for line in content.splitlines()
+                if line.strip()
+            ]
+            table = output.add_table(rows=0, cols=2)
+            table.autofit = False
+            table.columns[0].width = Inches(1.55)
+            table.columns[1].width = Inches(5.25)
+            for label, value, is_bullet in rows:
+                cells = table.add_row().cells
+                cells[0].width = Inches(1.55)
+                cells[1].width = Inches(5.25)
+                if label:
+                    cells[0].paragraphs[0].add_run(label + ":").bold = True
+                cells[1].text = ("-- " if is_bullet else "") + value
+            remove_table_borders(table)
+        elif field == "education":
+            table = output.add_table(rows=0, cols=3)
+            table.autofit = False
+            for width, column in ((0.6, 0), (5.15, 1), (1.05, 2)):
+                table.columns[column].width = Inches(width)
+            for line in content.splitlines():
+                if not line.strip():
+                    continue
+                year, qualification, result = _education_row(line.strip())
+                cells = table.add_row().cells
+                for cell, width in zip(cells, (0.6, 5.15, 1.05)):
+                    cell.width = Inches(width)
+                cells[0].paragraphs[0].add_run(year).bold = True
+                cells[1].text = qualification
+                cells[2].text = result
+                cells[2].paragraphs[0].alignment = WD_ALIGN_PARAGRAPH.RIGHT
+            remove_table_borders(table)
+        else:
+            for line in content.splitlines():
+                if line.strip():
+                    output.add_paragraph(line.strip())
+    footer = output.add_paragraph()
+    footer.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    footer.paragraph_format.space_before = Pt(8)
+    run = footer.add_run(
+        f"Last updated: {date.today().strftime('%B')} {date.today().day}, {date.today().year}"
+    )
+    run.font.size = Pt(8)
+    run.font.color.rgb = RGBColor(100, 100, 100)
     output.save(destination)
 
 
@@ -381,7 +796,7 @@ class ResumeForgeApp:
         self.root.configure(bg="#f3f5f8")
         self.document = empty_document()
         self.project_path: Path | None = None
-        self.widgets: dict[str, tk.Widget] = {}
+        self.widgets: dict[str, tk.Text | ttk.Entry] = {}
         self.render_job: str | None = None
         self.dirty = False
         self._configure_style()
@@ -432,7 +847,7 @@ class ResumeForgeApp:
         ttk.Label(header, text="ResumeForge", style="Title.TLabel").pack(side="left")
         ttk.Label(
             header,
-            text="A calm, live CV editor. Focus on your story; we handle the formatting.",
+            text="A classic, professional CV layout—edit the content; we handle the formatting.",
             style="Hint.TLabel",
         ).pack(side="left", padx=(14, 0), pady=(8, 0))
         actions = ttk.Frame(header)
@@ -492,7 +907,7 @@ class ResumeForgeApp:
         )
         ttk.Label(
             preview_frame,
-            text="A clean, print-ready layout. Export as PDF or Word when you’re ready.",
+            text="Preview uses the same classic layout as the PDF and Word exports.",
             style="Hint.TLabel",
         ).pack(anchor="w", pady=(0, 10))
         canvas_frame = ttk.Frame(preview_frame)
@@ -522,7 +937,7 @@ class ResumeForgeApp:
             self.widgets[field] = entry
         ttk.Label(
             tab,
-            text="Tip: include email, phone, city, and profile links on one line.",
+            text="Separate profile links, email, phone, and location with | characters.",
             style="Hint.TLabel",
             wraplength=440,
         ).pack(anchor="w")
@@ -531,9 +946,9 @@ class ResumeForgeApp:
     def _field_hint(field: str) -> str:
         hints = {
             "summary": "A short introduction. Use a new line for each paragraph.",
-            "experience": "One achievement or responsibility per line. Start a line with “- ” to make it a bullet.",
-            "education": "Add one qualification per line. Start a line with “- ” for a bullet.",
-            "skills": "Add one skill or skill group per line. Start a line with “- ” for a bullet.",
+            "experience": "Use a group label ending in a colon, then one role per line as “Role, Company — Dates”. Add achievements with “- ” bullets.",
+            "education": "Use one row per qualification: Year | Degree, Institution | Result.",
+            "skills": "Use one row per skill group: Category: details.",
         }
         return hints[field]
 
@@ -581,19 +996,30 @@ class ResumeForgeApp:
         scale = page_width / 595
         page_height = 842 * scale
         x_left = (canvas_width - page_width) / 2
-        y = 18
         margin = 48 * scale
         page_number = 0
-        text_font = tkfont.Font(family="Helvetica", size=max(8, round(10 * scale)))
-        heading_font = tkfont.Font(
-            family="Helvetica", size=max(9, round(12 * scale)), weight="bold"
+        content_left = x_left + margin
+        content_right = x_left + page_width - margin
+        content_width = content_right - content_left
+        text_font = tkfont.Font(family="Times", size=max(7, round(9 * scale)))
+        job_font = tkfont.Font(
+            family="Times", size=max(7, round(9.5 * scale)), weight="bold"
+        )
+        section_font = tkfont.Font(
+            family="Times", size=max(9, round(13 * scale)), weight="bold"
+        )
+        group_font = tkfont.Font(
+            family="Times", size=max(8, round(10 * scale)), weight="bold"
         )
         name_font = tkfont.Font(
-            family="Helvetica", size=max(16, round(24 * scale)), weight="bold"
+            family="Times", size=max(16, round(25 * scale)), weight="bold"
         )
+        contact_font = tkfont.Font(family="Times", size=max(7, round(8 * scale)))
+        date_font = tkfont.Font(family="Times", size=max(7, round(8 * scale)))
+        y = 18
 
         def new_page() -> float:
-            nonlocal page_number
+            nonlocal page_number, y
             page_number += 1
             top = 18 + (page_number - 1) * (page_height + 18)
             canvas.create_rectangle(
@@ -604,7 +1030,54 @@ class ResumeForgeApp:
                 fill="white",
                 outline="#cbd5e1",
             )
+            y = top + margin
             return top + margin
+
+        def page_bottom() -> float:
+            page_top = 18 + (page_number - 1) * (page_height + 18)
+            return page_top + page_height - margin
+
+        def ensure_space(current_y: float, height: float) -> float:
+            if current_y + height > page_bottom():
+                return new_page()
+            return current_y
+
+        def draw_wrapped(
+            text: str,
+            x: float,
+            current_y: float,
+            width: float,
+            font: tkfont.Font,
+            *,
+            fill: str = "#202020",
+            anchor: Literal[
+                "nw", "n", "ne", "w", "center", "e", "sw", "s", "se"
+            ] = "nw",
+        ) -> float:
+            item = canvas.create_text(
+                x,
+                current_y,
+                text=text,
+                font=font,
+                fill=fill,
+                anchor=anchor,
+                width=width,
+            )
+            bounds = canvas.bbox(item)
+            if bounds and bounds[3] > page_bottom() and current_y > page_bottom() - page_height + 2 * margin:
+                canvas.delete(item)
+                current_y = new_page()
+                item = canvas.create_text(
+                    x,
+                    current_y,
+                    text=text,
+                    font=font,
+                    fill=fill,
+                    anchor=anchor,
+                    width=width,
+                )
+                bounds = canvas.bbox(item)
+            return (bounds[3] if bounds else current_y + font.metrics("linespace")) + 3 * scale
 
         y = new_page()
         center = x_left + page_width / 2
@@ -613,59 +1086,214 @@ class ResumeForgeApp:
             y,
             text=self.document.get("name", "").strip() or "Your Name",
             font=name_font,
-            fill="#183153",
+            fill="#111111",
             anchor="n",
         )
-        y += name_font.metrics("linespace") + 6 * scale
+        y += name_font.metrics("linespace") + 4 * scale
         contact = self.document.get("contact", "").strip()
         if contact:
             canvas.create_text(
                 center,
                 y,
                 text=contact.replace("\n", " | "),
-                font=text_font,
-                fill="#475569",
+                font=contact_font,
+                fill="#222222",
                 anchor="n",
                 width=page_width - 2 * margin,
                 justify="center",
             )
-            y += text_font.metrics("linespace") + 12 * scale
+            y += contact_font.metrics("linespace") + 10 * scale
         for field, title in FIELD_LABELS.items():
             content = self.document.get(field, "").strip()
             if not content:
                 continue
-            if y + 34 * scale > 18 + page_number * (page_height + 18):
-                y = new_page()
-            canvas.create_text(
-                x_left + margin,
+            y = ensure_space(y, 38 * scale)
+            heading = canvas.create_text(
+                content_left,
                 y,
                 text=title,
-                font=heading_font,
-                fill="#183153",
+                font=section_font,
+                fill="#111111",
                 anchor="nw",
             )
-            y += heading_font.metrics("linespace") + 4 * scale
-            for line in content.splitlines():
-                line = line.strip()
-                if not line:
-                    continue
-                bullet = line.startswith("- ")
-                line = ("•  " if bullet else "") + line.removeprefix("- ").strip()
-                item = canvas.create_text(
-                    x_left + margin + (8 * scale if bullet else 0),
-                    y,
-                    text=line,
-                    font=text_font,
-                    fill="#24334a",
-                    anchor="nw",
-                    width=page_width - 2 * margin - 10 * scale,
-                )
-                bounds = canvas.bbox(item)
-                y = (bounds[3] if bounds else y + text_font.metrics("linespace")) + 4 * scale
-                bottom = 18 + (page_number - 1) * (page_height + 18) + page_height - margin
-                if y > bottom:
-                    y = new_page()
+            heading_bounds = canvas.bbox(heading)
+            heading_bottom = heading_bounds[3] if heading_bounds else y + section_font.metrics("linespace")
+            canvas.create_line(
+                content_left,
+                heading_bottom + 3 * scale,
+                content_right,
+                heading_bottom + 3 * scale,
+                fill="#222222",
+                width=max(1, round(scale)),
+            )
+            y = heading_bottom + 8 * scale
+            if field == "experience":
+                for kind, first, second in _experience_items(content):
+                    if kind == "group":
+                        y = ensure_space(y, group_font.metrics("linespace") + 5 * scale)
+                        y = draw_wrapped(
+                            first + ":",
+                            content_left,
+                            y,
+                            content_width,
+                            group_font,
+                        )
+                    elif kind == "job":
+                        date_width = min(
+                            max(date_font.measure(second) + 2 * scale, 68 * scale),
+                            content_width * 0.42,
+                        )
+                        title_width = content_width - date_width - 8 * scale
+                        y = ensure_space(y, job_font.metrics("linespace") + 5 * scale)
+                        title_item = canvas.create_text(
+                            content_left,
+                            y,
+                            text=first,
+                            font=job_font,
+                            fill="#202020",
+                            anchor="nw",
+                            width=title_width,
+                        )
+                        date_item = canvas.create_text(
+                            content_right,
+                            y,
+                            text=second,
+                            font=date_font,
+                            fill="#202020",
+                            anchor="ne",
+                            width=date_width,
+                        )
+                        title_bounds = canvas.bbox(title_item)
+                        date_bounds = canvas.bbox(date_item)
+                        if title_bounds and title_bounds[3] > page_bottom():
+                            canvas.delete(title_item)
+                            canvas.delete(date_item)
+                            y = new_page()
+                            title_item = canvas.create_text(
+                                content_left,
+                                y,
+                                text=first,
+                                font=job_font,
+                                fill="#202020",
+                                anchor="nw",
+                                width=title_width,
+                            )
+                            date_item = canvas.create_text(
+                                content_right,
+                                y,
+                                text=second,
+                                font=date_font,
+                                fill="#202020",
+                                anchor="ne",
+                                width=date_width,
+                            )
+                            title_bounds = canvas.bbox(title_item)
+                            date_bounds = canvas.bbox(date_item)
+                        y = max(
+                            title_bounds[3] if title_bounds else y + job_font.metrics("linespace"),
+                            date_bounds[3] if date_bounds else y + date_font.metrics("linespace"),
+                        ) + 3 * scale
+                    elif kind == "bullet":
+                        y = draw_wrapped(
+                            "--  " + first,
+                            content_left + 10 * scale,
+                            y,
+                            content_width - 10 * scale,
+                            text_font,
+                        )
+                    else:
+                        y = draw_wrapped(first, content_left, y, content_width, text_font)
+            elif field == "skills":
+                label_width = content_width * 0.22
+                for line in content.splitlines():
+                    if not line.strip():
+                        continue
+                    label, value, is_bullet = _skill_row(line)
+                    y = ensure_space(y, text_font.metrics("linespace") + 5 * scale)
+                    label_item = canvas.create_text(
+                        content_left,
+                        y,
+                        text=label + (":" if label else ""),
+                        font=group_font,
+                        fill="#202020",
+                        anchor="nw",
+                        width=label_width,
+                    )
+                    value_item = canvas.create_text(
+                        content_left + label_width,
+                        y,
+                        text=("--  " if is_bullet else "") + value,
+                        font=text_font,
+                        fill="#202020",
+                        anchor="nw",
+                        width=content_width - label_width,
+                    )
+                    label_bounds = canvas.bbox(label_item)
+                    value_bounds = canvas.bbox(value_item)
+                    y = max(
+                        label_bounds[3] if label_bounds else y + text_font.metrics("linespace"),
+                        value_bounds[3] if value_bounds else y + text_font.metrics("linespace"),
+                    ) + 3 * scale
+            elif field == "education":
+                year_width = 45 * scale
+                result_width = 58 * scale
+                for line in content.splitlines():
+                    if not line.strip():
+                        continue
+                    year, qualification, result = _education_row(line.strip())
+                    y = ensure_space(y, text_font.metrics("linespace") + 5 * scale)
+                    year_item = canvas.create_text(
+                        content_left,
+                        y,
+                        text=year,
+                        font=group_font,
+                        fill="#202020",
+                        anchor="nw",
+                        width=year_width,
+                    )
+                    qualification_item = canvas.create_text(
+                        content_left + year_width,
+                        y,
+                        text=qualification,
+                        font=text_font,
+                        fill="#202020",
+                        anchor="nw",
+                        width=content_width - year_width - result_width,
+                    )
+                    result_item = canvas.create_text(
+                        content_right,
+                        y,
+                        text=result,
+                        font=text_font,
+                        fill="#202020",
+                        anchor="ne",
+                        width=result_width,
+                    )
+                    bounds = [
+                        box for box in (
+                            canvas.bbox(year_item),
+                            canvas.bbox(qualification_item),
+                            canvas.bbox(result_item),
+                        ) if box
+                    ]
+                    y = max(box[3] for box in bounds) + 3 * scale if bounds else y + text_font.metrics("linespace")
+            else:
+                for line in content.splitlines():
+                    if line.strip():
+                        y = draw_wrapped(line.strip(), content_left, y, content_width, text_font)
             y += 6 * scale
+        y = ensure_space(y, 20 * scale)
+        footer = canvas.create_text(
+            center,
+            y,
+            text=f"Last updated: {date.today().strftime('%B')} {date.today().day}, {date.today().year}",
+            font=tkfont.Font(family="Times", size=max(6, round(7 * scale))),
+            fill="#64748b",
+            anchor="n",
+        )
+        footer_bounds = canvas.bbox(footer)
+        if footer_bounds:
+            y = footer_bounds[3]
         total_height = 18 + page_number * (page_height + 18)
         canvas.configure(scrollregion=(0, 0, canvas_width, total_height))
         self.status.configure(

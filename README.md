@@ -1,6 +1,6 @@
 # ResumeForge
 
-ResumeForge is a cross-platform desktop CV editor. Import a common CV document, edit the content in simple fields, see a live preview, and export a clean CV as PDF or Word—without hand-editing LaTeX.
+ResumeForge is a cross-platform desktop CV editor. Import a common CV document, edit the content in simple fields, see a live preview, and export a clean CV as PDF or Word—without hand-editing LaTeX. Its default classic template uses a centered header, ruled sections, dated experience rows, a skills table, and compact education rows.
 
 The application keeps imported content on your computer. Your original files are not changed when you import them.
 
@@ -12,7 +12,7 @@ The application keeps imported content on your computer. Your original files are
 - Export as PDF, Word (`.docx`), or generated LaTeX source (`.tex`).
 - Runs on Windows, macOS, and Linux. The source CV and project files stay local unless you choose to share them.
 
-Import extracts readable text and places it into recognizable CV sections. Document layouts and styling are intentionally not preserved; review and correct the imported fields before exporting. Scanned PDFs without a text layer and unsupported formats need OCR or conversion to one of the supported types first.
+Import extracts readable text and maps recognizable headings and table rows into CV sections. The original source formatting is not retained exactly; all exports use ResumeForge's classic template. Review and correct the imported fields before exporting. Scanned PDFs without a text layer and unsupported formats need OCR or conversion to one of the supported types first.
 
 When `pdflatex` is installed, PDF export compiles the generated LaTeX template. Standalone builds use the built-in PDF renderer if no LaTeX compiler is installed, so a separate TeX distribution is not required.
 
@@ -51,7 +51,7 @@ On some Linux distributions, Tkinter is a separate system package (often named `
 4. Save a `.resume.json` project to keep a fully editable copy.
 5. Choose **Export PDF** or use **File → Export Word document**. LaTeX source is also available from the File menu.
 
-Experience, education, and skills use one entry per line. Begin a line with `- ` to render it as a bullet.
+For the classic template, write experience groups as a heading ending with `:`, role rows as `Role, Company — Dates`, and achievements as `- ` bullets. Enter education as `Year | Degree, Institution | Result` and skills as `Category: details`. Content is escaped and arranged automatically.
 
 ## Build a standalone application
 

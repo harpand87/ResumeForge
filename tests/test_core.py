@@ -58,6 +58,44 @@ class ResumeForgeCoreTests(unittest.TestCase):
         document = parse_imported_text(text)
         self.assertEqual(document["name"], "Alex Morgan")
 
+    def test_imports_classic_cv_header_experience_and_table_rows(self) -> None:
+        source = r"""
+\begin{document}
+\pagestyle{empty}
+\begin{center}
+{\Huge\bfseries Alex Morgan}\\[4pt]
+\small
+\href{https://example.test/profile}{LinkedIn} \quad $|$ \quad
+\href{mailto:alex@example.test}{\raisebox{-0.05\height}\faEnvelope\ alex@example.test} \quad $|$ \quad
+\href{tel:+15550100}{\raisebox{-0.05\height}\faMobile\ +1 555 0100}
+\end{center}
+\section{Summary}
+Product-minded engineer.
+\section{Work Experience}
+\textbf{Technical Work Experience:}
+\begin{jobshort}{Engineer, Example Company}{2022 - Present}
+\item Improved reliability.
+\end{jobshort}
+\section{Skills}
+\begin{tabularx}{\linewidth}{@{}>{\bfseries}p{0.22\textwidth} X@{}}
+ATE: & Test program development.\\
+\end{tabularx}
+\section{Education}
+\begin{tabularx}{\linewidth}{@{}>{\bfseries}p{0.08\textwidth} X r@{}}
+2020 & BSc, Example University & (85\%)\\
+\end{tabularx}
+\end{document}
+"""
+        document = parse_imported_text(tex_to_text(source))
+        self.assertEqual(document["name"], "Alex Morgan")
+        self.assertIn("LinkedIn", document["contact"])
+        self.assertIn("alex@example.test", document["contact"])
+        self.assertNotIn("mailto:", document["contact"])
+        self.assertIn("Technical Work Experience:", document["experience"])
+        self.assertIn("Engineer, Example Company — 2022 - Present", document["experience"])
+        self.assertIn("ATE: | Test program development.", document["skills"])
+        self.assertIn("2020 | BSc, Example University | (85%)", document["education"])
+
     def test_tex_export_escapes_special_characters_and_keeps_editable_content(self) -> None:
         document = empty_document()
         document.update(
@@ -68,7 +106,9 @@ class ResumeForgeCoreTests(unittest.TestCase):
         tex = generate_tex(document)
         self.assertIn(r"Alex \& Morgan", tex)
         self.assertIn(r"100\%", tex)
-        self.assertIn(r"\item C++", tex)
+        self.assertIn("& -- C++", tex)
+        self.assertIn(r"\titleformat{\section}", tex)
+        self.assertIn(r"\begin{tabularx}", tex)
 
     def test_exports_create_nonempty_pdf_and_word_files(self) -> None:
         document = empty_document()
@@ -76,9 +116,9 @@ class ResumeForgeCoreTests(unittest.TestCase):
             name="Alex Morgan",
             contact="alex@example.com",
             summary="A thoughtful engineer.",
-            experience="- Built reliable software",
-            education="BSc Computer Science",
-            skills="Python",
+            experience="Technical Work Experience:\nEngineer, Example Co — 2022 - Present\n- Built reliable software",
+            education="2020 | BSc Computer Science, Example University | (85%)",
+            skills="Python: automation\n- SQL",
         )
         with tempfile.TemporaryDirectory() as directory:
             pdf = Path(directory) / "resume.pdf"
@@ -87,11 +127,23 @@ class ResumeForgeCoreTests(unittest.TestCase):
             export_docx(document, docx)
             self.assertGreater(pdf.stat().st_size, 100)
             self.assertGreater(docx.stat().st_size, 100)
+            for path in (pdf, docx):
+                rendered_text = extract_text(path)
+                self.assertIn("Engineer, Example Co", rendered_text)
+                self.assertIn("2022 - Present", rendered_text)
+                self.assertIn("BSc Computer Science", rendered_text)
+                self.assertIn("Python", rendered_text)
 
     @unittest.skipUnless(shutil.which("pdflatex"), "LaTeX is not installed")
     def test_pdf_export_compiles_generated_latex_when_available(self) -> None:
         document = empty_document()
-        document.update(name="Alex Morgan", summary="A thoughtful engineer.")
+        document.update(
+            name="Alex Morgan",
+            summary="A thoughtful engineer.",
+            experience="Technical Work Experience:\nEngineer, Example Co — 2022 - Present\n- Built reliable software",
+            education="2020 | BSc Computer Science, Example University | (85%)",
+            skills="Python: automation",
+        )
         with tempfile.TemporaryDirectory() as directory:
             pdf = Path(directory) / "resume.pdf"
             compiler = shutil.which("pdflatex")

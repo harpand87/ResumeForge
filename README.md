@@ -12,6 +12,8 @@ The application keeps imported content on your computer. Your original files are
 - Export as PDF, Word (`.docx`), or generated LaTeX source (`.tex`).
 - Runs on Windows, macOS, and Linux. The source CV and project files stay local unless you choose to share them.
 
+Download the latest standalone app for [Windows, macOS, or Linux](https://github.com/harpand87/ResumeForge/releases/latest).
+
 Import extracts readable text and maps recognizable headings and table rows into CV sections. The original source formatting is not retained exactly; all exports use ResumeForge's classic template. Review and correct the imported fields before exporting. Scanned PDFs without a text layer and unsupported formats need OCR or conversion to one of the supported types first.
 
 When `pdflatex` is installed, PDF export compiles the generated LaTeX template. Standalone builds use the built-in PDF renderer if no LaTeX compiler is installed, so a separate TeX distribution is not required.

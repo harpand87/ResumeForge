@@ -7,12 +7,16 @@ The application keeps imported content on your computer. Your original files are
 ## Features
 
 - Live preview as you edit your profile, summary, work experience, education, and skills.
+- Click the live preview to jump to the corresponding editor section.
 - Import text from LaTeX (`.tex`), Word (`.docx`), PDF (`.pdf`), OpenDocument (`.odt`), Rich Text (`.rtf`), and plain text (`.txt`) files.
 - Save an editable ResumeForge project (`.resume.json`) and reopen it later.
 - Export as PDF, Word (`.docx`), or generated LaTeX source (`.tex`).
+- Export a PDF with SyncTeX source files for compatible PDF viewers and LaTeX editors.
 - Runs on Windows, macOS, and Linux. The source CV and project files stay local unless you choose to share them.
 
 Download the latest standalone app for [Windows, macOS, or Linux](https://github.com/harpand87/ResumeForge/releases/latest).
+
+The [`samples/`](samples/) folder contains a fictional CV in the classic template format.
 
 Import extracts readable text and maps recognizable headings and table rows into CV sections. The original source formatting is not retained exactly; all exports use ResumeForge's classic template. Review and correct the imported fields before exporting. Scanned PDFs without a text layer and unsupported formats need OCR or conversion to one of the supported types first.
 
@@ -54,6 +58,8 @@ On some Linux distributions, Tkinter is a separate system package (often named `
 5. Choose **Export PDF** or use **File → Export Word document**. LaTeX source is also available from the File menu.
 
 For the classic template, write experience groups as a heading ending with `:`, role rows as `Role, Company — Dates`, and achievements as `- ` bullets. Enter education as `Year | Degree, Institution | Result` and skills as `Category: details`. Content is escaped and arranged automatically.
+
+Click any page in the live preview to open its nearest section in the editor. For source navigation from an exported PDF, choose **File → Export PDF with SyncTeX source**. This requires `pdflatex` and creates a `.synctex.gz` map plus a companion `.resumeforge.tex` file beside the PDF. Open the PDF in a SyncTeX-capable viewer configured for inverse search to jump from a PDF click to the corresponding LaTeX source location; a standard PDF viewer may not support this. The companion source contains your CV content and stays in the export folder; ordinary PDF export does not create these sidecar files.
 
 ## Build a standalone application
 

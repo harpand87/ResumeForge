@@ -136,6 +136,11 @@ def tex_to_text(source: str) -> str:
     source = re.sub(r"\\url\{([^{}]*)\}", r" \1 ", source)
     source = re.sub(r"\\raisebox\{[^{}]*\}", "", source)
     source = re.sub(r"\\item\b", "- ", source)
+    source = re.sub(
+        r"\\begin\{(itemize|enumerate)\}\[[^\]]*\]",
+        r"\\begin{\1}",
+        source,
+    )
     source = re.sub(r"\\(?:begin|end)\{[^{}]*\}", "\n", source)
     source = re.sub(r"\\\\(?:\[[^\]]*\])?", "\n", source)
     source = re.sub(r"\\(?:textbf|textit|emph|underline)\{([^{}]*)\}", r" \1 ", source)
@@ -261,8 +266,9 @@ def _experience_items(content: str) -> list[tuple[str, str, str]]:
             items.append(("bullet", line[2:].strip(), ""))
         elif line.endswith(":"):
             items.append(("group", line[:-1].strip(), ""))
-        elif " — " in line:
-            title, date = line.rsplit(" — ", 1)
+        elif " — " in line or " | " in line:
+            separator = " — " if " — " in line else " | "
+            title, date = line.rsplit(separator, 1)
             items.append(("job", title.strip(), date.strip()))
         else:
             items.append(("text", line, ""))
@@ -298,6 +304,21 @@ def _education_row(line: str) -> tuple[str, str, str]:
     if year_match:
         return year_match.group(1), year_match.group(2).strip(), ""
     return "", line.removeprefix("- ").strip(), ""
+
+
+def _preview_field_at_y(
+    regions: list[tuple[float, float, str]],
+    position: float,
+) -> str | None:
+    if not regions:
+        return None
+    for top, bottom, field in regions:
+        if top <= position <= bottom:
+            return field
+    return min(
+        regions,
+        key=lambda region: min(abs(position - region[0]), abs(position - region[1])),
+    )[2]
 
 
 def _experience_tex(content: str) -> list[str]:
@@ -626,28 +647,95 @@ def export_pdf_with_latex(
         working_directory = Path(directory)
         source = working_directory / "ResumeForge.tex"
         source.write_text(generate_tex(document), encoding="utf-8")
-        result = subprocess.run(
-            [
-                compiler,
-                "-halt-on-error",
-                "-interaction=nonstopmode",
-                f"-output-directory={working_directory}",
-                str(source),
-            ],
-            cwd=working_directory,
-            capture_output=True,
-            text=True,
-            timeout=90,
-            check=False,
+        _compile_latex_source(
+            source,
+            destination,
+            compiler,
+            working_directory,
+            include_synctex=False,
         )
-        output_pdf = working_directory / "ResumeForge.pdf"
-        if result.returncode or not output_pdf.is_file():
-            details = (result.stdout + "\n" + result.stderr).strip()
-            raise RuntimeError(
-                "LaTeX could not compile this CV."
-                + (f"\n\n{details[-3000:]}" if details else "")
+
+
+def export_pdf_with_synctex(
+    document: dict[str, str],
+    destination: Path,
+    compiler: str,
+) -> Path:
+    """Compile a PDF and keep its LaTeX source and SyncTeX map beside it."""
+    sync_path = destination.with_suffix(".synctex.gz")
+    if sync_path.exists() and not destination.exists():
+        raise FileExistsError(
+            f"Refusing to overwrite an existing SyncTeX file: {sync_path}"
+        )
+    source_text = generate_tex(document)
+    source_stem = f"{destination.stem}.resumeforge"
+    source = destination.with_name(f"{source_stem}.tex")
+    suffix = 2
+    while source.exists() and source.read_text(encoding="utf-8") != source_text:
+        source = destination.with_name(f"{source_stem}-{suffix}.tex")
+        suffix += 1
+    source.write_text(source_text, encoding="utf-8")
+    with tempfile.TemporaryDirectory(prefix="resumeforge-") as directory:
+        _compile_latex_source(
+            source,
+            destination,
+            compiler,
+            Path(directory),
+            include_synctex=True,
+        )
+    return source
+
+
+def _compile_latex_source(
+    source: Path,
+    destination: Path,
+    compiler: str,
+    working_directory: Path,
+    *,
+    include_synctex: bool,
+) -> None:
+    destination_existed = destination.exists()
+    arguments = [
+        compiler,
+        "-halt-on-error",
+        "-interaction=nonstopmode",
+    ]
+    if include_synctex:
+        arguments.append("-synctex=1")
+    arguments.extend(
+        [
+            f"-output-directory={working_directory}",
+            str(source),
+        ]
+    )
+    result = subprocess.run(
+        arguments,
+        cwd=working_directory,
+        capture_output=True,
+        text=True,
+        timeout=90,
+        check=False,
+    )
+    output_pdf = working_directory / f"{source.stem}.pdf"
+    if result.returncode or not output_pdf.is_file():
+        details = (result.stdout + "\n" + result.stderr).strip()
+        raise RuntimeError(
+            "LaTeX could not compile this CV."
+            + (f"\n\n{details[-3000:]}" if details else "")
+        )
+    output_synctex: Path | None = None
+    if include_synctex:
+        output_synctex = working_directory / f"{source.stem}.synctex.gz"
+        if not output_synctex.is_file():
+            raise RuntimeError("LaTeX did not produce the requested SyncTeX map.")
+        destination_synctex = destination.with_suffix(".synctex.gz")
+        if destination_synctex.exists() and not destination_existed:
+            raise FileExistsError(
+                f"Refusing to overwrite an existing SyncTeX file: {destination_synctex}"
             )
-        shutil.copy2(output_pdf, destination)
+    shutil.copy2(output_pdf, destination)
+    if output_synctex:
+        shutil.copy2(output_synctex, destination.with_suffix(".synctex.gz"))
 
 
 def export_docx(document: dict[str, str], destination: Path) -> None:
@@ -797,6 +885,9 @@ class ResumeForgeApp:
         self.document = empty_document()
         self.project_path: Path | None = None
         self.widgets: dict[str, tk.Text | ttk.Entry] = {}
+        self.editor_tabs: dict[str, ttk.Frame] = {}
+        self._preview_regions: list[tuple[float, float, str]] = []
+        self._preview_pages: list[tuple[float, float, float, float]] = []
         self.render_job: str | None = None
         self.dirty = False
         self._configure_style()
@@ -828,6 +919,10 @@ class ResumeForgeApp:
         file_menu.add_command(label="Save project as…", command=self.save_project_as)
         file_menu.add_separator()
         file_menu.add_command(label="Export PDF…", command=self.export_pdf_dialog)
+        file_menu.add_command(
+            label="Export PDF with SyncTeX source…",
+            command=self.export_synctex_pdf_dialog,
+        )
         file_menu.add_command(label="Export Word document…", command=self.export_docx_dialog)
         file_menu.add_command(label="Export LaTeX source…", command=self.export_tex_dialog)
         menu.add_cascade(label="File", menu=file_menu)
@@ -878,9 +973,11 @@ class ResumeForgeApp:
         ).pack(anchor="w", pady=(0, 10))
         notebook = ttk.Notebook(editor_frame)
         notebook.pack(fill="both", expand=True)
+        self.editor_notebook = notebook
         self._add_profile_tab(notebook)
         for field in ("summary", "experience", "education", "skills"):
             tab = ttk.Frame(notebook, padding=12)
+            self.editor_tabs[field] = tab
             notebook.add(tab, text=FIELD_LABELS[field])
             ttk.Label(
                 tab,
@@ -907,7 +1004,7 @@ class ResumeForgeApp:
         )
         ttk.Label(
             preview_frame,
-            text="Preview uses the same classic layout as the PDF and Word exports.",
+            text="Click anywhere on a page to jump to its nearest editor section.",
             style="Hint.TLabel",
         ).pack(anchor="w", pady=(0, 10))
         canvas_frame = ttk.Frame(preview_frame)
@@ -923,11 +1020,14 @@ class ResumeForgeApp:
         self.preview.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
         self.preview.bind("<Configure>", lambda _event: self._refresh_preview())
+        self.preview.bind("<Button-1>", self._on_preview_click)
+        self.preview.configure(cursor="hand2")
         self.status = ttk.Label(outer, text="Ready", style="Hint.TLabel")
         self.status.pack(anchor="w", pady=(8, 0))
 
     def _add_profile_tab(self, notebook: ttk.Notebook) -> None:
         tab = ttk.Frame(notebook, padding=12)
+        self.editor_tabs["profile"] = tab
         notebook.add(tab, text="Profile")
         for label, field in (("Name", "name"), ("Contact details", "contact")):
             ttk.Label(tab, text=label).pack(anchor="w", pady=(2, 5))
@@ -981,6 +1081,24 @@ class ResumeForgeApp:
             self.root.after_cancel(self.render_job)
         self.render_job = self.root.after(180, self._refresh_preview)
 
+    def _on_preview_click(self, event: tk.Event) -> None:
+        x = self.preview.canvasx(event.x)
+        y = self.preview.canvasy(event.y)
+        if not any(
+            left <= x <= right and top <= y <= bottom
+            for left, top, right, bottom in self._preview_pages
+        ):
+            return
+        field = _preview_field_at_y(self._preview_regions, y)
+        if field is None:
+            return
+        tab = self.editor_tabs[field]
+        self.editor_notebook.select(tab)
+        target_field = "name" if field == "profile" else field
+        self.widgets[target_field].focus_set()
+        label = "Profile" if field == "profile" else FIELD_LABELS[field]
+        self.status.configure(text=f"Jumped to {label} from the live preview")
+
     def _update_title(self) -> None:
         marker = " •" if self.dirty else ""
         filename = f" — {self.project_path.name}" if self.project_path else ""
@@ -991,6 +1109,8 @@ class ResumeForgeApp:
         self.document = self._get_document() if self.widgets else self.document
         canvas = self.preview
         canvas.delete("all")
+        self._preview_regions = []
+        self._preview_pages = []
         canvas_width = max(canvas.winfo_width(), 520)
         page_width = min(595, canvas_width - 36)
         scale = page_width / 595
@@ -1029,6 +1149,9 @@ class ResumeForgeApp:
                 top + page_height,
                 fill="white",
                 outline="#cbd5e1",
+            )
+            self._preview_pages.append(
+                (x_left, top, x_left + page_width, top + page_height)
             )
             y = top + margin
             return top + margin
@@ -1080,6 +1203,7 @@ class ResumeForgeApp:
             return (bounds[3] if bounds else current_y + font.metrics("linespace")) + 3 * scale
 
         y = new_page()
+        profile_top = y
         center = x_left + page_width / 2
         canvas.create_text(
             center,
@@ -1103,11 +1227,13 @@ class ResumeForgeApp:
                 justify="center",
             )
             y += contact_font.metrics("linespace") + 10 * scale
+        self._preview_regions.append((profile_top, y, "profile"))
         for field, title in FIELD_LABELS.items():
             content = self.document.get(field, "").strip()
             if not content:
                 continue
             y = ensure_space(y, 38 * scale)
+            field_top = y
             heading = canvas.create_text(
                 content_left,
                 y,
@@ -1282,6 +1408,7 @@ class ResumeForgeApp:
                     if line.strip():
                         y = draw_wrapped(line.strip(), content_left, y, content_width, text_font)
             y += 6 * scale
+            self._preview_regions.append((field_top, y, field))
         y = ensure_space(y, 20 * scale)
         footer = canvas.create_text(
             center,
@@ -1387,6 +1514,7 @@ class ResumeForgeApp:
     def _export_to(self, kind: str) -> None:
         types = {
             "PDF": (".pdf", (("PDF document", "*.pdf"),)),
+            "PDF (SyncTeX)": (".pdf", (("PDF document", "*.pdf"),)),
             "Word": (".docx", (("Word document", "*.docx"),)),
             "LaTeX": (".tex", (("LaTeX source", "*.tex"),)),
         }
@@ -1401,7 +1529,23 @@ class ResumeForgeApp:
         destination = Path(filename)
         export_note = ""
         try:
-            if kind == "PDF":
+            if kind == "PDF (SyncTeX)":
+                compiler = shutil.which("pdflatex")
+                if not compiler:
+                    raise RuntimeError(
+                        "SyncTeX export requires pdflatex. Install a LaTeX distribution "
+                        "or use the regular PDF export."
+                    )
+                source = export_pdf_with_synctex(
+                    self._get_document(),
+                    destination,
+                    compiler,
+                )
+                export_note = (
+                    f" (SyncTeX source saved as {source.name}; "
+                    f"map saved as {destination.stem}.synctex.gz)"
+                )
+            elif kind == "PDF":
                 compiler = shutil.which("pdflatex")
                 if compiler:
                     export_pdf_with_latex(self._get_document(), destination, compiler)
@@ -1413,13 +1557,22 @@ class ResumeForgeApp:
                 export_docx(self._get_document(), destination)
             else:
                 destination.write_text(generate_tex(self._get_document()), encoding="utf-8")
-        except (OSError, ImportError, ValueError, RuntimeError) as error:
+        except (
+            OSError,
+            ImportError,
+            ValueError,
+            RuntimeError,
+            subprocess.TimeoutExpired,
+        ) as error:
             messagebox.showerror(f"Could not export {kind}", str(error), parent=self.root)
             return
         self.status.configure(text=f"Exported {destination.name}{export_note}")
 
     def export_pdf_dialog(self) -> None:
         self._export_to("PDF")
+
+    def export_synctex_pdf_dialog(self) -> None:
+        self._export_to("PDF (SyncTeX)")
 
     def export_docx_dialog(self) -> None:
         self._export_to("Word")

@@ -1,17 +1,27 @@
+import gzip
 import shutil
 import tempfile
+import tkinter as tk
 import unittest
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
+from tkinter import ttk
+from typing import cast
+from unittest.mock import Mock, call
 
 from resumeforge import (
+    ResumeForgeApp,
     empty_document,
     export_docx,
     export_pdf,
     export_pdf_with_latex,
+    export_pdf_with_synctex,
     extract_text,
+    _experience_items,
     generate_tex,
     parse_imported_text,
+    _preview_field_at_y,
     tex_to_text,
 )
 
@@ -57,6 +67,28 @@ class ResumeForgeCoreTests(unittest.TestCase):
         self.assertIn("Alex Morgan", text)
         document = parse_imported_text(text)
         self.assertEqual(document["name"], "Alex Morgan")
+
+    def test_imports_generated_template_tabular_roles_and_bullet_options(self) -> None:
+        source = r"""
+\begin{document}
+\section*{Experience}
+\begin{tabularx}{\linewidth}{@{}X r@{}}
+\textbf{Engineer, Example Co} & 2022 - Present \\
+\end{tabularx}
+\begin{itemize}[nosep,after=\strut,leftmargin=1em]
+\item Shipped a product.
+\end{itemize}
+\end{document}
+"""
+        document = parse_imported_text(tex_to_text(source))
+        self.assertNotIn("nosep", document["experience"])
+        self.assertEqual(
+            _experience_items(document["experience"]),
+            [
+                ("job", "Engineer, Example Co", "2022 - Present"),
+                ("bullet", "Shipped a product.", ""),
+            ],
+        )
 
     def test_imports_classic_cv_header_experience_and_table_rows(self) -> None:
         source = r"""
@@ -110,6 +142,40 @@ ATE: & Test program development.\\
         self.assertIn(r"\titleformat{\section}", tex)
         self.assertIn(r"\begin{tabularx}", tex)
 
+    def test_preview_click_position_resolves_to_nearest_editor_section(self) -> None:
+        regions = [(10.0, 20.0, "summary"), (30.0, 50.0, "experience")]
+        self.assertEqual(_preview_field_at_y(regions, 15.0), "summary")
+        self.assertEqual(_preview_field_at_y(regions, 26.0), "experience")
+        self.assertIsNone(_preview_field_at_y([], 15.0))
+
+    def test_preview_click_selects_matching_editor_tab_and_ignores_outside_page(self) -> None:
+        app = object.__new__(ResumeForgeApp)
+        app.preview = Mock()
+        app.preview.canvasx.side_effect = lambda value: value
+        app.preview.canvasy.side_effect = lambda value: value
+        app._preview_pages = [(0.0, 0.0, 100.0, 100.0)]
+        app._preview_regions = [(10.0, 20.0, "experience")]
+        tab = cast(ttk.Frame, Mock())
+        app.editor_tabs = {"experience": tab}
+        notebook = Mock()
+        editor = Mock()
+        status = Mock()
+        app.editor_notebook = notebook
+        app.widgets = {"experience": editor}
+        app.status = status
+
+        app._on_preview_click(cast(tk.Event, SimpleNamespace(x=25.0, y=15.0)))
+
+        self.assertEqual(notebook.method_calls, [call.select(tab)])
+        self.assertEqual(editor.method_calls, [call.focus_set()])
+        self.assertEqual(
+            status.method_calls,
+            [call.configure(text="Jumped to Experience from the live preview")],
+        )
+
+        app._on_preview_click(cast(tk.Event, SimpleNamespace(x=110.0, y=15.0)))
+        self.assertEqual(notebook.method_calls, [call.select(tab)])
+
     def test_exports_create_nonempty_pdf_and_word_files(self) -> None:
         document = empty_document()
         document.update(
@@ -152,6 +218,32 @@ ATE: & Test program development.\\
                 return
             export_pdf_with_latex(document, pdf, compiler)
             self.assertGreater(pdf.stat().st_size, 100)
+
+    @unittest.skipUnless(shutil.which("pdflatex"), "LaTeX is not installed")
+    def test_synctex_export_keeps_source_and_position_map(self) -> None:
+        document = empty_document()
+        document.update(
+            name="Alex Morgan",
+            summary="A thoughtful engineer.",
+            experience="Technical Work Experience:\nEngineer, Example Co — 2022 - Present",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            pdf = Path(directory) / "resume.pdf"
+            original_source = Path(directory) / "resume.resumeforge.tex"
+            original_source.write_text("keep existing file", encoding="utf-8")
+            compiler = shutil.which("pdflatex")
+            self.assertIsNotNone(compiler)
+            if compiler is None:
+                return
+
+            source = export_pdf_with_synctex(document, pdf, compiler)
+            synctex = pdf.with_suffix(".synctex.gz")
+
+            self.assertTrue(pdf.is_file())
+            self.assertEqual(original_source.read_text(encoding="utf-8"), "keep existing file")
+            self.assertEqual(source.name, "resume.resumeforge-2.tex")
+            with gzip.open(synctex, "rt", encoding="utf-8") as mapping:
+                self.assertIn(str(source), mapping.read())
 
     def test_imports_supported_document_formats(self) -> None:
         from docx import Document

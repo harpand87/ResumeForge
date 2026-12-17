@@ -1,0 +1,17 @@
+Alex Morgan
+alex.morgan@example.test | +1 555 0100 | Sample City
+
+Summary
+Product-minded engineer with experience building reliable software.
+
+Work Experience
+- Improved service reliability by 30% through better monitoring.
+- Led a cross-functional delivery project.
+
+Education
+BSc Computer Science, Example University, 2022
+
+Skills
+- Python
+- Product analytics
+- Technical writing

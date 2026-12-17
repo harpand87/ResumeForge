@@ -1,0 +1,52 @@
+\documentclass[a4paper,12pt]{article}
+\usepackage{url}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[dvipsnames]{xcolor}
+\usepackage[margin=0.7in]{geometry}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{enumitem}
+\usepackage{titlesec}
+\usepackage[unicode,draft=false]{hyperref}
+\definecolor{linkcolour}{rgb}{0,0.2,0.6}
+\hypersetup{colorlinks,breaklinks,urlcolor=linkcolour,linkcolor=linkcolour}
+\titleformat{\section}{\Large\bfseries\raggedright}{}{0em}{}[\titlerule]
+\titlespacing{\section}{0pt}{8pt}{6pt}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{3pt}
+\setlist[itemize]{leftmargin=1.2em,itemsep=2pt,topsep=2pt}
+\pagestyle{empty}
+\begin{document}
+\begin{center}
+{\Huge\bfseries Alex Morgan}\\[4pt]
+\small alex.morgan@example.test | +1 555 0100 | Sample City
+\end{center}
+
+\section*{Summary}
+Product-minded engineer with experience building reliable software.\par
+
+\section*{Experience}
+\textbf{Technical Work Experience:}\par
+\begin{tabularx}{\linewidth}{@{}X r@{}}
+\textbf{Software Engineer, Example Co} & 2022 - Present \\[3pt]
+\end{tabularx}
+\begin{itemize}[nosep,after=\strut,leftmargin=1em,itemsep=3pt,label=--]
+\item Improved service reliability by 30\% through better monitoring.
+\item Led a cross-functional delivery project.
+\end{itemize}
+
+\section*{Education}
+\begin{tabularx}{\linewidth}{@{}>{\bfseries}p{0.08\textwidth} X r@{}}
+\textbf{2022} & BSc Computer Science, Example University & Honors \\
+\end{tabularx}
+
+\section*{Skills}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash\bfseries}p{0.22\textwidth} X@{}}
+Engineering & Python, APIs, and cloud services \\
+Product & Product analytics and technical writing \\
+\end{tabularx}
+
+\vfill
+\centering{\footnotesize Last updated: \today}
+\end{document}

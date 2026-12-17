@@ -22,6 +22,7 @@ from resumeforge import (
     generate_tex,
     parse_imported_text,
     _preview_field_at_y,
+    _preview_page_width,
     tex_to_text,
 )
 
@@ -147,6 +148,11 @@ ATE: & Test program development.\\
         self.assertEqual(_preview_field_at_y(regions, 15.0), "summary")
         self.assertEqual(_preview_field_at_y(regions, 26.0), "experience")
         self.assertIsNone(_preview_field_at_y([], 15.0))
+
+    def test_preview_page_width_fits_the_available_viewport(self) -> None:
+        self.assertEqual(_preview_page_width(344), 308)
+        self.assertEqual(_preview_page_width(700), 595)
+        self.assertEqual(_preview_page_width(1), 1)
 
     def test_preview_click_selects_matching_editor_tab_and_ignores_outside_page(self) -> None:
         app = object.__new__(ResumeForgeApp)
@@ -281,6 +287,17 @@ ATE: & Test program development.\\
             sample.update(name="Alex Morgan", summary="Builds reliable software.")
             export_pdf(sample, pdf)
             self.assertIn("Builds reliable software", extract_text(pdf))
+
+    def test_bundled_input_samples_import_all_cv_sections(self) -> None:
+        samples = Path(__file__).parent.parent / "samples" / "input"
+        for suffix in (".tex", ".docx", ".pdf", ".odt", ".rtf", ".txt"):
+            with self.subTest(format=suffix):
+                document = parse_imported_text(
+                    extract_text(samples / f"sample-cv{suffix}")
+                )
+                self.assertTrue(document["name"])
+                for field in ("summary", "experience", "education", "skills"):
+                    self.assertTrue(document[field], f"{suffix} did not import {field}")
 
 
 if __name__ == "__main__":

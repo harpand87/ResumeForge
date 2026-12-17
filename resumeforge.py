@@ -321,6 +321,10 @@ def _preview_field_at_y(
     )[2]
 
 
+def _preview_page_width(viewport_width: int) -> int:
+    return min(595, max(1, viewport_width - 36))
+
+
 def _experience_tex(content: str) -> list[str]:
     output: list[str] = []
     bullets_open = False
@@ -1111,8 +1115,8 @@ class ResumeForgeApp:
         canvas.delete("all")
         self._preview_regions = []
         self._preview_pages = []
-        canvas_width = max(canvas.winfo_width(), 520)
-        page_width = min(595, canvas_width - 36)
+        canvas_width = max(canvas.winfo_width(), 1)
+        page_width = _preview_page_width(canvas_width)
         scale = page_width / 595
         page_height = 842 * scale
         x_left = (canvas_width - page_width) / 2

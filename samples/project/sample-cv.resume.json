@@ -1,0 +1,12 @@
+{
+  "format": "resumeforge",
+  "version": 1,
+  "document": {
+    "name": "Alex Morgan",
+    "contact": "alex.morgan@example.test | +1 555 0100 | Sample City",
+    "summary": "Product-minded engineer with experience building reliable software.",
+    "experience": "Technical Work Experience:\nSoftware Engineer, Example Co — 2022 - Present\n- Improved service reliability by 30% through better monitoring.\n- Led a cross-functional delivery project.",
+    "education": "2022 | BSc Computer Science, Example University | Honors",
+    "skills": "Engineering: Python, APIs, and cloud services\nProduct: Product analytics and technical writing"
+  }
+}

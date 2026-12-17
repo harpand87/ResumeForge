@@ -16,7 +16,7 @@ The application keeps imported content on your computer. Your original files are
 
 Download the latest standalone app for [Windows, macOS, or Linux](https://github.com/harpand87/ResumeForge/releases/latest).
 
-The [`samples/`](samples/) folder contains a fictional CV in the classic template format.
+The [`samples/input/`](samples/input/) folder contains fictional `.tex`, `.docx`, PDF, ODT, RTF, and text inputs for import testing. The matching editable project is in [`samples/project/`](samples/project/), and example classic-template exports are in [`samples/output/`](samples/output/).
 
 Import extracts readable text and maps recognizable headings and table rows into CV sections. The original source formatting is not retained exactly; all exports use ResumeForge's classic template. Review and correct the imported fields before exporting. Scanned PDFs without a text layer and unsupported formats need OCR or conversion to one of the supported types first.
 
